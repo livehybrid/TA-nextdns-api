@@ -1,7 +1,7 @@
 """NextDNS API client shared by the inputs and the profile select handler.
 
-Kept free of Splunk imports so the unit tests can load it on its own. Python
-3.9 compatible (Splunk 10.1 and earlier run the add-on on 3.9).
+Kept free of Splunk imports so the unit tests can load it on its own. Runs on
+Python 3.13 (every supported Splunk, 10.4+).
 
 Privacy: nothing here logs or returns a URL, an API key or response data in an
 error. Errors carry the HTTP status and the API's error codes only.
