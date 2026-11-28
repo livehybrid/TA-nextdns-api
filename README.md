@@ -44,25 +44,24 @@ log" is honoured; `blocked` and `action` are now set from the query status
 | Attribute | Value |
 |-----------|-------|
 | **Add-on version** | 1.1.x |
-| **Python runtime** | 3.13 on Splunk 10.2 and later, 3.9 on Splunk 10.1 and earlier |
-| **Expected compatible** | Splunk Enterprise and Cloud 9.3+ and 10.x |
+| **Python runtime** | 3.13 |
+| **Supported** | Splunk Enterprise and Cloud 10.4 and later |
+| **Tested against** | Splunk Enterprise 10.4 and the newest 10.6, real Splunk in Docker, on every CI run |
 | **Tested in CI** | AppInspect `cloud`, `future` and `private_victoria` tag sets on every push |
 | **Deployment roles** | Standalone, Distributed, Search Head Clustering |
 
-Splunk 10.2 and later ship Python 3.9 and 3.13 side by side; this add-on sets
-`python.required = 3.13`, so it runs on 3.13 there. Splunk 10.1 and earlier
-ignore `python.required` and run it on 3.9 (`python.version = python3`), so the
-code and vendored libraries stay 3.9-compatible (`requests < 2.33`,
-`splunk-sdk < 3`). CI runs the integration tests on Splunk 10.0 (Python 3.9)
-and 10.6 (Python 3.13) to hold both.
+The add-on sets `python.required = 3.13`, which every supported Splunk honours,
+so it runs on Python 3.13; CI checks that splunkd launched every input on 3.13.
+New releases support Splunk 10.4 and later. For an older Splunk, use the last
+release that supported it (1.2.0 was tested on 10.0 and 10.6).
 
 ## Testing
 
 | Tier | Runs | What |
 |---|---|---|
 | `tests/unit` | every push, Python 3.9 and 3.13 | client, pagination, retries, windows, checkpoints, against the mock in process |
-| `tests/test_*.py` | every push except Dependabot, Splunk 10.0 and 10.6.0 in Docker | install smokes, and every input end to end against `docker/mock`: many pages, 429/503, an outage, a rejected key, empty windows, field extractions, the profile dropdown |
-| `tests/live` | push to main, weekly schedule, manual; never pull requests or Dependabot | every input against the real API on Splunk 10.6.0: events indexed with the expected sourcetypes and fields, matching the API's own answer, checkpoints advancing, no duplicates, key never logged |
+| `tests/test_*.py` | every push except Dependabot, Splunk 10.4 and the newest 10.6 in Docker | install smokes, and every input end to end against `docker/mock`: many pages, 429/503, an outage, a rejected key, empty windows, field extractions, the profile dropdown |
+| `tests/live` | push to main, weekly schedule, manual; never pull requests or Dependabot | every input against the real API on the newest Splunk 10.6: events indexed with the expected sourcetypes and fields, matching the API's own answer, checkpoints advancing, no duplicates, key never logged |
 
 The live tier asserts and prints counts and field names only (the account's
 DNS data is private and this repository is public) and runs pytest with
