@@ -39,13 +39,14 @@ jobs:
     # On the weekly schedule only the real-API canary runs (it builds the app
     # itself); skipping package here makes every dependent job skip too.
     if: github.event_name != 'schedule'
-    # ubuntu-24.04 because ubuntu-latest (26.04) has no Python 3.9.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Package app
-        uses: livehybrid/deploy-splunk-app-action@v1
+        # Builds on Python 3.13 (the runtime on every supported Splunk), so lib/
+        # vendors 3.13 libraries; the action refuses any it cannot run.
+        uses: livehybrid/deploy-splunk-app-action@build-python-3.13
         with:
-          python-version: "3.9"
+          check-vendored-python: require
 
   appinspect:
     name: quality-appinspect
@@ -68,18 +69,17 @@ jobs:
   unit:
     name: unit (python ${{ matrix.python }})
     if: github.event_name != 'schedule'
-    # ubuntu-24.04: ubuntu-latest (26.04) has no Python 3.9.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.13"]
+        python: ["3.13"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install "requests>=2.32.0,<2.33.0" "pytest>=8"
+      - run: pip install -r package/lib/requirements.txt "pytest>=8"
       - run: pytest tests/unit -v -p no:cacheprovider
         env:
           PYTHONDONTWRITEBYTECODE: "1"
@@ -102,7 +102,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.13"
 
       - name: Install UCC framework + pytest
         run: pip install --upgrade splunk-add-on-ucc-framework pytest
@@ -201,7 +201,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.13"
 
       - name: Install UCC framework + pytest
         run: pip install --upgrade splunk-add-on-ucc-framework pytest

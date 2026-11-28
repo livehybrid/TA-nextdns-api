@@ -59,7 +59,7 @@ release that supported it (1.2.0 was tested on 10.0 and 10.6).
 
 | Tier | Runs | What |
 |---|---|---|
-| `tests/unit` | every push, Python 3.9 and 3.13 | client, pagination, retries, windows, checkpoints, against the mock in process |
+| `tests/unit` | every push, Python 3.13 | client, pagination, retries, windows, checkpoints, against the mock in process |
 | `tests/test_*.py` | every push except Dependabot, Splunk 10.4 and the newest 10.6 in Docker | install smokes, and every input end to end against `docker/mock`: many pages, 429/503, an outage, a rejected key, empty windows, field extractions, the profile dropdown |
 | `tests/live` | push to main, weekly schedule, manual; never pull requests or Dependabot | every input against the real API on the newest Splunk 10.6: events indexed with the expected sourcetypes and fields, matching the API's own answer, checkpoints advancing, no duplicates, key never logged |
 
