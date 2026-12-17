@@ -408,16 +408,15 @@
     "meta": {
         "name": "TA-nextdns-api",
         "restRoot": "ta_nextdns_api",
-        "version": "1.1.0+a28cb7f",
+        "version": "1.0.0",
         "displayName": "NextDNS API Collector for Splunk",
-        "schemaVersion": "0.0.9",
+        "schemaVersion": "0.0.10",
         "supportedPythonVersion": [
             "3.9"
         ],
         "supportedThemes": [
             "light",
             "dark"
-        ],
-        "_uccVersion": "5.55.0"
+        ]
     }
 }
