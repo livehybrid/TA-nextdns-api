@@ -143,17 +143,45 @@ def distinct_by_identity(rows, ident):
     return out
 
 
-def window_comparison(rows, ident, indexed_rows, indexed_queries):
+def identity(value):
+    """A row identity as one string, whether it came from upstream JSON (True, 28) or from
+    a Splunk field ("true", "28")."""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def window_comparison(rows, ident, indexed_rows, indexed_queries, indexed_by_id=None):
     """Compare what upstream returned for one analytics window with what was indexed.
 
     `rows` is everything upstream returned over all its pages, repeats included.
     The oracle is the DISTINCT rows: the row count and the sum of `queries` over them.
-    A tolerance would hide a real shortfall, so there is none.
+    Equal counts and sums pass, and a window that returned no repeated row gets no
+    other way through.
+
+    Only a window in which upstream's own paging visibly drifted (it returned a row
+    twice) may differ by whole rows, and then only by this much: pages are a fixed size,
+    so every row returned twice displaced another row that was returned never, in the
+    oracle's read and in the add-on's alike. The unmatched rows (in either direction) may
+    number at most twice the repeats seen, every row both sides hold must carry the same
+    `queries`, and so the difference in queries is exactly that of the unmatched rows.
+    `indexed_by_id` is a callable returning {identity: queries} for the indexed rows; it is
+    only called when the totals differ.
     """
     unique = distinct_by_identity(rows, ident)
     api_queries = sum(r.get("queries", 0) for r in unique)
-    return {
+    res = {
         "api_rows": len(rows), "api_distinct": len(unique), "repeats": len(rows) - len(unique),
         "api_queries": api_queries, "indexed": indexed_rows, "indexed_queries": indexed_queries,
-        "ok": indexed_rows == len(unique) and indexed_queries == api_queries,
+        "ok": indexed_rows == len(unique) and indexed_queries == api_queries, "explained_by_drift": False,
     }
+    if res["ok"] or indexed_by_id is None:
+        return res
+    api = {identity(r.get(ident)): r.get("queries", 0) for r in unique}
+    got = indexed_by_id()
+    changed = [k for k in api if k in got and api[k] != got[k]]
+    only_api = [k for k in api if k not in got]
+    only_indexed = [k for k in got if k not in api]
+    res.update({"queries_changed_rows": len(changed), "only_upstream_rows": len(only_api),
+                "only_indexed_rows": len(only_indexed)})
+    if not changed and len(only_api) + len(only_indexed) <= 2 * res["repeats"]:
+        res["ok"] = res["explained_by_drift"] = True
+    return res

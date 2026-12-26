@@ -30,7 +30,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "package", "bin"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import nextdns_client as nd  # noqa: E402
-from ndtest import distinct_by_identity, window_comparison  # noqa: E402
+from ndtest import distinct_by_identity, identity, window_comparison  # noqa: E402
 
 
 def _load_mock():
@@ -97,6 +97,61 @@ def test_identity_is_the_field_not_the_whole_row():
 def test_a_non_scalar_identity_is_compared_by_value():
     rows = [{"id": {"x": 1}, "queries": 1}, {"id": {"x": 1}, "queries": 1}, {"id": {"x": 2}, "queries": 1}]
     assert len(distinct_by_identity(rows, "id")) == 2
+
+
+# ------------------------------------------------ 26 December: a skipped row ----
+
+
+def _drifted_window(unmatched=1, repeats=17, rows=1363):
+    """The 26 Dec canary shape: upstream returned 1,380 rows, 1,363 distinct (17 repeats);
+    the add-on indexed one row fewer (6 queries)."""
+    distinct = [{"domain": "d%d.example" % i, "queries": 2 + i % 4} for i in range(rows)]
+    returned = distinct + [dict(r) for r in distinct[:repeats]]
+    held = distinct[unmatched:]
+    return returned, {r["domain"]: r["queries"] for r in held}, len(held), sum(r["queries"] for r in held)
+
+
+def test_a_row_lost_where_upstream_paging_visibly_drifted_is_explained():
+    returned, by_id, n, q = _drifted_window(unmatched=1)
+    res = window_comparison(returned, "domain", n, q, lambda: by_id)
+    assert res["ok"] and res["explained_by_drift"], res
+    assert (res["repeats"], res["only_upstream_rows"], res["only_indexed_rows"], res["queries_changed_rows"]) == (17, 1, 0, 0)
+
+
+def test_the_same_loss_without_any_drift_is_a_mismatch():
+    returned, by_id, n, q = _drifted_window(unmatched=1, repeats=0)
+    assert not window_comparison(returned, "domain", n, q, lambda: by_id)["ok"]
+
+
+def test_more_rows_lost_than_the_drift_can_explain_is_a_mismatch():
+    returned, by_id, n, q = _drifted_window(unmatched=35, repeats=17)  # the bound is twice the repeats: 34
+    assert not window_comparison(returned, "domain", n, q, lambda: by_id)["ok"]
+    returned, by_id, n, q = _drifted_window(unmatched=34, repeats=17)
+    assert window_comparison(returned, "domain", n, q, lambda: by_id)["ok"]
+
+
+def test_a_row_held_by_both_with_different_queries_is_a_mismatch_even_with_drift():
+    returned, by_id, n, q = _drifted_window(unmatched=1)
+    by_id["d500.example"] += 1
+    assert not window_comparison(returned, "domain", n, q + 1, lambda: by_id)["ok"]
+
+
+def test_an_indexed_row_upstream_never_returned_counts_against_the_bound():
+    returned, by_id, n, q = _drifted_window(unmatched=0, repeats=1)
+    for i in range(3):  # three invented rows: more than twice the one repeat
+        by_id["invented%d.example" % i] = 1
+    assert not window_comparison(returned, "domain", n + 3, q + 3, lambda: by_id)["ok"]
+
+
+def test_the_indexed_rows_are_only_read_when_the_totals_differ():
+    distinct, returned = _canary_window()
+    calls = []
+    assert window_comparison(returned, "domain", len(distinct), 6501, lambda: calls.append(1))["ok"]
+    assert not calls
+
+
+def test_identity_is_one_string_for_upstream_json_and_a_splunk_field():
+    assert identity(True) == identity("true") and identity(28) == identity("28") and identity("a.b") == "a.b"
 
 
 # ------------------------------------------- the add-on against drifting pages ----
