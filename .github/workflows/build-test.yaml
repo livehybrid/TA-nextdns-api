@@ -50,18 +50,29 @@ jobs:
           [ "$full" = true ] || echo "::notice::Branch push: unit and package only. Open a pull request for the full matrix."
 
   package:
-    # On the weekly schedule only the real-API canary runs (it builds the app
-    # itself); skipping package here makes every dependent job skip too.
-    if: github.event_name != 'schedule'
+    # Runs on every trigger, the weekly schedule included: the weekly run is
+    # what notices a library, a base image or an upstream change that broke the
+    # build since the last push, so it needs the package and every job that
+    # needs it. (It used to be skipped on schedule, which skipped the packaged
+    # build, AppInspect and the Splunk legs and left only the live canary.)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v7
+      - name: Runtime libraries are capped below the next major
+        run: python3 tests/ci/check_lib_caps.py
+
       - name: Package app
         # Builds on Python 3.13 (the runtime on every supported Splunk), so lib/
         # vendors 3.13 libraries; the action refuses any it cannot run.
         uses: livehybrid/deploy-splunk-app-action@v1
         with:
           check-vendored-python: require
+
+      - name: Every input and REST handler in the tarball pins Python 3.13
+        # python.required = 3.13 on each stanza (a handler without it runs on Splunk's
+        # older Python and dies importing the 3.13-only libraries).
+        run: python3 tests/ci/check_python_required.py dist/TA-nextdns-api-*.tar.gz 3.13
 
   appinspect:
     name: quality-appinspect
@@ -86,7 +97,6 @@ jobs:
   
   unit:
     name: unit (python ${{ matrix.python }})
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
