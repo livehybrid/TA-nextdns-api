@@ -32,10 +32,11 @@ Profiles:
   downprofile   every request answers 503
 Any key other than "mock-bad-key" is accepted; that one gets 403 authRequired.
 
-Test helpers: GET /__mock/requests (every request: path, query, status),
+Test helpers: GET /__mock/requests (every request: path, query, status, key_sha256),
 GET /__mock/info (STEP_MS, page clamps).
 """
 import calendar
+import hashlib
 import json
 import os
 import re
@@ -178,8 +179,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _record(self, path, query, status):
+        # The key is never stored, only a short hash of it, so a test can say which
+        # key a request carried (tests/ndtest.py key_hash()).
+        key = self.headers.get("X-Api-Key", "")
         with LOCK:
-            REQUESTS.append({"path": path, "query": query, "status": status, "t": int(time.time() * 1000)})
+            REQUESTS.append({"path": path, "query": query, "status": status, "t": int(time.time() * 1000),
+                             "key_sha256": hashlib.sha256(key.encode()).hexdigest()[:16] if key else None})
 
     def _error(self, path, query, status, code, parameter=None, headers=None):
         self._record(path, query, status)
