@@ -30,7 +30,7 @@ Profiles:
   flakyprofile  as mockprofile, but the first request for each path answers
                 429 (Retry-After: 1) and the second 503
   downprofile   every request answers 503
-Any key other than "mock-bad-key" is accepted; that one gets 403 authRequired.
+Any key that does not start with "mock-bad-key" is accepted; those get 403 authRequired.
 
 Test helpers: GET /__mock/requests (every request: path, query, status, key_sha256),
 GET /__mock/info (STEP_MS, page clamps).
@@ -52,7 +52,7 @@ CURSOR_LOSS = os.environ.get("MOCK_CURSOR_LOSS", "0") == "1"
 ANALYTICS_OVERLAP = os.environ.get("MOCK_ANALYTICS_OVERLAP", "0") == "1"
 DOMAINS = 1200
 IPS = 250
-BAD_KEY = "mock-bad-key"
+BAD_KEY = "mock-bad-key"  # any key that starts with this is refused (the tests use a long one)
 DATA_PROFILES = ("mockprofile", "flakyprofile")
 PROFILES = [
     {"id": "mockprofile", "name": "Mock Profile", "role": "owner", "fingerprint": "fp0000000001"},
@@ -206,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/__mock/health":
             return self._send({"ok": True})
 
-        if self.headers.get("X-Api-Key", "") == BAD_KEY or not self.headers.get("X-Api-Key"):
+        if self.headers.get("X-Api-Key", "").startswith(BAD_KEY) or not self.headers.get("X-Api-Key"):
             return self._error(path, query, 403, "authRequired")
         if path.rstrip("/") == "/profiles":
             for extra in query:  # as the real API: no pagination parameters here

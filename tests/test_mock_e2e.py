@@ -19,6 +19,8 @@ import urllib.request
 import pytest
 
 from ndtest import (
+    BAD_KEY,
+    GOOD_KEY,
     NS,
     container_grep_count,
     create_account,
@@ -39,8 +41,6 @@ pytestmark = pytest.mark.skipif(
 
 MOCK = os.environ.get("NEXTDNS_MOCK_URL", "http://127.0.0.1:8080")
 CONTAINER = os.environ.get("SPLUNK_CONTAINER", "ta_nextdns_api_splunk")
-GOOD_KEY = "mock-good-key-7f3a"
-BAD_KEY = "mock-bad-key"
 LOOKBACK_S = 3600
 STATS = "NextDNS_API_Stats"
 LOGS = "NextDNS_API_Stream"

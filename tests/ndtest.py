@@ -5,6 +5,7 @@ callers assert on those.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -14,6 +15,12 @@ APP = "TA-nextdns-api"
 NS = f"/servicesNS/nobody/{APP}"
 ACCOUNT_PATH = f"{NS}/ta_nextdns_api_account"
 SPLUNK_VERSION = os.environ.get("SPLUNK_IMAGE_TAG", "")
+
+# The keys the mock suites hand to the add-on. Long and distinct on purpose: a short
+# sentinel can match by accident (tests/test_zz_log_hygiene.py). The mock refuses any
+# key that starts with "mock-bad-key" with 403 authRequired and accepts every other.
+GOOD_KEY = "mock-good-key-7f3a91c2d4e8b605"
+BAD_KEY = "mock-bad-key-5d1e0b7c93a2f846"
 
 _RUN_RE = re.compile(r"run complete events=(\d+).*window_seconds=(\d+)")
 
@@ -117,3 +124,36 @@ def key_hash(key):
     import hashlib
 
     return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def distinct_by_identity(rows, ident):
+    """The rows with a repeat of an earlier row (same `ident` value) dropped.
+
+    NextDNS pages analytics sorted by `queries`, and rows tied on it move between
+    pages, so one row can come back on two pages (and another on none). The first
+    copy is kept, as the add-on keeps it.
+    """
+    seen, out = set(), []
+    for row in rows:
+        key = json.dumps(row.get(ident), sort_keys=True)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
+def window_comparison(rows, ident, indexed_rows, indexed_queries):
+    """Compare what upstream returned for one analytics window with what was indexed.
+
+    `rows` is everything upstream returned over all its pages, repeats included.
+    The oracle is the DISTINCT rows: the row count and the sum of `queries` over them.
+    A tolerance would hide a real shortfall, so there is none.
+    """
+    unique = distinct_by_identity(rows, ident)
+    api_queries = sum(r.get("queries", 0) for r in unique)
+    return {
+        "api_rows": len(rows), "api_distinct": len(unique), "repeats": len(rows) - len(unique),
+        "api_queries": api_queries, "indexed": indexed_rows, "indexed_queries": indexed_queries,
+        "ok": indexed_rows == len(unique) and indexed_queries == api_queries,
+    }

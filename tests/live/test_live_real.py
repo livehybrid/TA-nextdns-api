@@ -36,6 +36,7 @@ from ndtest import (  # noqa: E402
     python_versions,
     runs,
     wait_for_runs,
+    window_comparison,
 )
 
 KEY = os.environ.get("NEXTDNS_API_KEY", "").strip()
@@ -130,6 +131,12 @@ def api_logs(profile, lo, hi, raw):
 def ms(iso):
     main, _, frac = iso.rstrip("Z").partition(".")
     return calendar.timegm(time.strptime(main, "%Y-%m-%dT%H:%M:%S")) * 1000 + int((frac + "000")[:3])
+
+
+def ident_of(analytic_type):
+    """The field that identifies a row of this analytics type (from this file's own table)."""
+    fields = STATS_FIELDS[analytic_type]
+    return "id" if analytic_type == "reasons" else sorted(fields - {"queries", "name"})[0]
 
 
 def fingerprint(row):
@@ -262,33 +269,30 @@ def test_stats_windows_match_the_api(splunk, live):
     assert set(ALWAYS) <= first_types
     checked = 0
     mismatches = []
-    near = []
     detail = []
+    repeats_ignored = 0
     for wi, (start, end) in ((0, windows[0]), (1, windows[1]), (len(windows) - 1, windows[-1])):
-        for t, fields in STATS_FIELDS.items():
-            ident = sorted(fields - {"queries", "name"})[0] if t != "reasons" else "id"
+        for t in STATS_FIELDS:
             want = api_all(f"/profiles/{live}/analytics/{t}", 500, **{"from": ms(start), "to": ms(end)})
-            distinct = {json.dumps(x.get(ident), sort_keys=True) for x in want}
             r = by.get((t, start))
             got_n = int(r["count"]) if r else 0
             got_q = int(float(r["q"])) if r else 0
-            want_q = sum(x.get("queries", 0) for x in want)
             checked += 1
-            if got_n == len(distinct) == len(want) and got_q == want_q:
+            # Several pages: rows tied on `queries` move between pages upstream, so
+            # one row can be returned on two pages. The add-on keeps a row once, so
+            # the oracle does the same: it compares against the upstream's DISTINCT
+            # rows (one per row identity), and counts the queries of those rows.
+            res = window_comparison(want, ident_of(t), got_n, got_q)
+            repeats_ignored += res["repeats"]
+            if res["ok"]:
                 continue
-            # Several pages: rows tied on `queries` move between pages
-            # upstream, so a row can be repeated (the add-on drops repeats) or
-            # skipped on either side.
-            pages = -(-len(want) // 500)
-            detail.append({"type": t, "window": wi, "pages": pages, "indexed": got_n, "api_rows": len(want),
-                           "api_distinct": len(distinct), "indexed_queries": got_q, "api_queries": want_q})
-            if pages > 1 and abs(got_n - len(distinct)) <= len(distinct) // 100 and abs(got_q - want_q) <= want_q // 100:
-                near.append(t)
-            else:
-                mismatches.append(t)
+            detail.append({"type": t, "window": wi, "pages": -(-len(want) // 500), "indexed": res["indexed"],
+                           "api_rows": res["api_rows"], "api_distinct": res["api_distinct"], "api_repeats": res["repeats"],
+                           "indexed_queries": res["indexed_queries"], "api_queries": res["api_queries"]})
+            mismatches.append(t)
     SUMMARY["stats"] = {
         "windows": len(windows), "events": sum(int(r["count"]) for r in rows), "types_first_window": len(first_types),
-        "checked": checked, "mismatched_types": sorted(set(mismatches)), "multi_page_near_matches": sorted(set(near)), "differences": detail,
+        "checked": checked, "api_repeated_rows_ignored": repeats_ignored, "mismatched_types": sorted(set(mismatches)), "differences": detail,
     }
     assert not mismatches
 
