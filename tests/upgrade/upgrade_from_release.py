@@ -42,6 +42,8 @@ import urllib.request
 
 import pytest
 
+import release_skip
+
 from conftest import APP, CONTAINER
 from ndtest import (
     ACCOUNT_PATH,
@@ -271,6 +273,7 @@ def _events(splunk):
 
 @pytest.fixture(scope="module")
 def upgrade(splunk, request):
+    release_skip.skip_if_build_is_release()  # this build IS the latest release: nothing to upgrade from
     assert os.path.isfile(os.path.join(NEW_BUILD, "default", "app.conf")), f"no build at {NEW_BUILD}"
     work = tempfile.mkdtemp(prefix="upgrade_")
     try:
