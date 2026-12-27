@@ -36,6 +36,8 @@ from ndtest import (  # noqa: E402
     python_versions,
     runs,
     wait_for_runs,
+    identity,
+    window_comparison,
 )
 
 KEY = os.environ.get("NEXTDNS_API_KEY", "").strip()
@@ -132,6 +134,12 @@ def ms(iso):
     return calendar.timegm(time.strptime(main, "%Y-%m-%dT%H:%M:%S")) * 1000 + int((frac + "000")[:3])
 
 
+def ident_of(analytic_type):
+    """The field that identifies a row of this analytics type (from this file's own table)."""
+    fields = STATS_FIELDS[analytic_type]
+    return "id" if analytic_type == "reasons" else sorted(fields - {"queries", "name"})[0]
+
+
 def fingerprint(row):
     row = {k: v for k, v in row.items() if k != "status"}  # moved to an indexed field at ingest
     return hashlib.sha1(json.dumps(row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -201,7 +209,9 @@ def test_logs_match_the_api(splunk, live, name, raw):
     got = collections.Counter(fingerprint(b) for b, _ in indexed)
     stamps = [ms(b["timestamp"]) for b, _ in indexed]
     lo, hi = min(stamps), max(stamps) + 1
-    want = collections.Counter(fingerprint(r) for r in api_logs(live, lo, hi, raw))
+    upstream = api_logs(live, lo, hi, raw)
+    want = collections.Counter(fingerprint(r) for r in upstream)
+    stamp = {fingerprint(r): ms(r["timestamp"]) for r in upstream}
     dups = sum(c - 1 for c in got.values() if c > 1)
     missing = sum((want - got).values())
     extra = sum((got - want).values())
@@ -209,6 +219,11 @@ def test_logs_match_the_api(splunk, live, name, raw):
     SUMMARY.setdefault("logs", {})[name] = {
         "indexed": sum(got.values()), "api": n, "duplicates": dups, "missing": missing, "extra": extra,
         "span_seconds": (hi - lo) // 1000,
+        # Diagnostics for a miss, numbers only: the millisecond part of each missing row's
+        # timestamp (all 0 would point at a window edge, spread at late-arriving rows) and
+        # how many fall in the last ten minutes of the span.
+        "missing_ms_part": sorted(stamp[f] % 1000 for f in (want - got).elements()),
+        "missing_in_last_10min": sum(1 for f in (want - got).elements() if stamp[f] >= hi - 600000),
     }
     assert dups == 0
     assert (hi - lo) >= (LOOKBACK_S - 120) * 1000
@@ -247,6 +262,16 @@ def test_logs_fields_time_and_indexed_fields(splunk, live):
 # ------------------------------------------------------------ stats ----
 
 
+def _indexed_rows(splunk, analytic_type, window_start):
+    """{identity: queries} of the indexed rows of one type and window (counts, never printed)."""
+    ident = ident_of(analytic_type)
+    rows = splunk.search(
+        f'index=main {source("l_stats")} sourcetype="{STATS}:{analytic_type}" window_start="{window_start}" '
+        f"| stats sum(queries) as q by {ident}", earliest="-3h", count=0,
+    )
+    return {identity(r[ident]): int(float(r["q"])) for r in rows if ident in r}
+
+
 def test_stats_windows_match_the_api(splunk, live):
     rows = splunk.search(
         f"index=main {source('l_stats')} | stats count, sum(queries) as q by sourcetype window_start window_end",
@@ -262,33 +287,41 @@ def test_stats_windows_match_the_api(splunk, live):
     assert set(ALWAYS) <= first_types
     checked = 0
     mismatches = []
-    near = []
     detail = []
+    multi_page = []
+    status_total = None
+    repeats_ignored = 0
     for wi, (start, end) in ((0, windows[0]), (1, windows[1]), (len(windows) - 1, windows[-1])):
-        for t, fields in STATS_FIELDS.items():
-            ident = sorted(fields - {"queries", "name"})[0] if t != "reasons" else "id"
+        for t in STATS_FIELDS:
             want = api_all(f"/profiles/{live}/analytics/{t}", 500, **{"from": ms(start), "to": ms(end)})
-            distinct = {json.dumps(x.get(ident), sort_keys=True) for x in want}
             r = by.get((t, start))
             got_n = int(r["count"]) if r else 0
             got_q = int(float(r["q"])) if r else 0
-            want_q = sum(x.get("queries", 0) for x in want)
             checked += 1
-            if got_n == len(distinct) == len(want) and got_q == want_q:
-                continue
-            # Several pages: rows tied on `queries` move between pages
-            # upstream, so a row can be repeated (the add-on drops repeats) or
-            # skipped on either side.
+            # Several pages: rows tied on `queries` move between pages upstream, so
+            # one row can be returned on two pages. The add-on keeps a row once, so
+            # the oracle does the same: it compares against the upstream's DISTINCT
+            # rows (one per row identity), and counts the queries of those rows. Only a
+            # window whose upstream paging visibly drifted may differ by whole rows
+            # (see window_comparison).
+            res = window_comparison(want, ident_of(t), got_n, got_q, lambda t=t, start=start: _indexed_rows(splunk, t, start))
+            repeats_ignored += res["repeats"]
+            if t == "status":
+                status_total = res["api_queries"]
             pages = -(-len(want) // 500)
-            detail.append({"type": t, "window": wi, "pages": pages, "indexed": got_n, "api_rows": len(want),
-                           "api_distinct": len(distinct), "indexed_queries": got_q, "api_queries": want_q})
-            if pages > 1 and abs(got_n - len(distinct)) <= len(distinct) // 100 and abs(got_q - want_q) <= want_q // 100:
-                near.append(t)
-            else:
-                mismatches.append(t)
+            if pages > 1:
+                multi_page.append({"type": t, "window": wi, "pages": pages, "api_repeats": res["repeats"],
+                                   "api_queries": res["api_queries"], "indexed_queries": got_q,
+                                   "status_total_queries": status_total, "explained_by_drift": res["explained_by_drift"]})
+            if res["ok"]:
+                continue
+            detail.append({"type": t, "window": wi, "pages": pages, "indexed": res["indexed"],
+                           "api_rows": res["api_rows"], "api_distinct": res["api_distinct"], "api_repeats": res["repeats"],
+                           "indexed_queries": res["indexed_queries"], "api_queries": res["api_queries"]})
+            mismatches.append(t)
     SUMMARY["stats"] = {
         "windows": len(windows), "events": sum(int(r["count"]) for r in rows), "types_first_window": len(first_types),
-        "checked": checked, "mismatched_types": sorted(set(mismatches)), "multi_page_near_matches": sorted(set(near)), "differences": detail,
+        "checked": checked, "api_repeated_rows_ignored": repeats_ignored, "multi_page_windows": multi_page, "mismatched_types": sorted(set(mismatches)), "differences": detail,
     }
     assert not mismatches
 
