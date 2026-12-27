@@ -110,3 +110,10 @@ def expect_py313():
     if not m:
         return None
     return (int(m.group(1)), int(m.group(2))) >= (10, 2)
+
+
+def key_hash(key):
+    """How the mock names a key in its request log (it never stores the key)."""
+    import hashlib
+
+    return hashlib.sha256(key.encode()).hexdigest()[:16]

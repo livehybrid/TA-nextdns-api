@@ -134,15 +134,36 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install UCC framework + pytest
-        run: pip install --upgrade splunk-add-on-ucc-framework pytest
+      - name: Install pytest
+        run: pip install -r tests/requirements.txt
 
-      - name: Build add-on into stage/
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Unpack the shipped tarball into stage/
+        # The tests install the artefact the release ships (dist/*.tar.gz from the
+        # package job), not a second ucc-gen build made here. The mock override
+        # below is the only thing added, and it goes in local/.
+        id: unpack
         shell: bash
         run: |
-          ucc-gen build --source package --ta-version 1.1.0
-          rm -r -f stage && mkdir -p stage
-          cp -r output/TA-nextdns-api stage/TA-nextdns-api
+          set -euo pipefail
+          tarballs=(dist/TA-nextdns-api-*.tar.gz)
+          [ "${#tarballs[@]}" = 1 ] || { echo "::error::expected one dist tarball, found ${#tarballs[@]}"; exit 1; }
+          rm -r -f stage && mkdir -p stage/TA-nextdns-api
+          tar -xzf "${tarballs[0]}" -C stage/TA-nextdns-api --strip-components=1
+          # The version the package declares, read from the tarball itself.
+          v=$(tar -xzOf "${tarballs[0]}" TA-nextdns-api/default/app.conf | sed -n 's/^version *= *//p' | head -n 1)
+          [ -n "$v" ] || { echo "::error::no version in the tarball's app.conf"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "::notice::Testing ${tarballs[0]} (app.conf version $v)"
+
+      - name: Point the collectors at the mock
+        shell: bash
+        run: |
           # Point the collectors at the mock upstream via the app-local override
           # file (splunkd does not pass the container env var to modular-input
           # processes, so the env var alone does not reach them).
@@ -165,6 +186,9 @@ jobs:
           SPLUNK_USER: admin
           SPLUNK_PASSWORD: Changeme1!
           SPLUNK_CONTAINER: ta_nextdns_api_splunk
+          # The version the shipped tarball declares; test_installed_version.py
+          # checks the running app reports the same string.
+          EXPECT_APP_VERSION: ${{ steps.unpack.outputs.version }}
         run: pytest tests --ignore=tests/live --ignore=tests/unit -v -ra -p no:cacheprovider
 
       - name: Inputs ran on the expected Python
@@ -187,6 +211,27 @@ jobs:
           SPLUNK_MGMT_URL: https://localhost:8089
           SPLUNK_USER: admin
           SPLUNK_PASSWORD: Changeme1!
+
+      # Not collected by `pytest tests`: it swaps the add-on under Splunk and restarts it
+      # twice, so it runs last. The latest GitHub release is installed and configured
+      # through its own handlers, then this build (a second unpack of the same dist
+      # tarball) over it.
+      - name: Upgrade from the latest release
+        # Also after a red suite, so one run says whether an upgrade works.
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SPLUNK_MGMT_URL: https://127.0.0.1:8089
+          SPLUNK_USER: admin
+          SPLUNK_PASSWORD: Changeme1!
+          SPLUNK_CONTAINER: ta_nextdns_api_splunk
+          NEW_BUILD: new-build/TA-nextdns-api
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -r -f new-build && mkdir -p new-build/TA-nextdns-api
+          tar -xzf dist/TA-nextdns-api-*.tar.gz -C new-build/TA-nextdns-api --strip-components=1
+          pytest tests/upgrade/upgrade_from_release.py -v -ra -p no:cacheprovider
 
       - name: Inputs and mock requests on failure (synthetic data only)
         if: failure()
@@ -222,7 +267,7 @@ jobs:
       (github.event_name == 'schedule' ||
        github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-    needs: splunk-versions
+    needs: [package, splunk-versions]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -233,15 +278,28 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install UCC framework + pytest
-        run: pip install --upgrade splunk-add-on-ucc-framework pytest
+      - name: Install pytest
+        run: pip install -r tests/requirements.txt
 
-      - name: Build add-on into stage/ (no mock override -> real API)
+      - name: Download package
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Unpack the shipped tarball into stage/ (no mock override -> real API)
+        id: unpack
         shell: bash
         run: |
-          ucc-gen build --source package --ta-version 1.1.0 >/dev/null
-          rm -r -f stage && mkdir -p stage
-          cp -r output/TA-nextdns-api stage/TA-nextdns-api
+          set -euo pipefail
+          tarballs=(dist/TA-nextdns-api-*.tar.gz)
+          [ "${#tarballs[@]}" = 1 ] || { echo "::error::expected one dist tarball, found ${#tarballs[@]}"; exit 1; }
+          rm -r -f stage && mkdir -p stage/TA-nextdns-api
+          tar -xzf "${tarballs[0]}" -C stage/TA-nextdns-api --strip-components=1
+          v=$(tar -xzOf "${tarballs[0]}" TA-nextdns-api/default/app.conf | sed -n 's/^version *= *//p' | head -n 1)
+          [ -n "$v" ] || { echo "::error::no version in the tarball's app.conf"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "::notice::Testing ${tarballs[0]} (app.conf version $v)"
 
       - name: Start Splunk (real API base)
         uses: livehybrid/deploy-splunk-app-action/splunk-docker/start@v1
@@ -280,7 +338,8 @@ jobs:
           SPLUNK_PASSWORD: Changeme1!
           SPLUNK_CONTAINER: ta_nextdns_api_splunk
           LIVE_SUMMARY: ${{ runner.temp }}/live-summary.json
-        run: pytest tests/live -v --tb=no -rN -p no:cacheprovider -p no:warnings
+          EXPECT_APP_VERSION: ${{ steps.unpack.outputs.version }}
+        run: pytest tests/live tests/test_installed_version.py -v --tb=no -rN -p no:cacheprovider -p no:warnings
 
       - name: Summary (counts and field names only)
         if: always()
